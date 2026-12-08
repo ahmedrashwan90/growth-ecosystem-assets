@@ -1,0 +1,61 @@
+name: Apply Notion visual assets
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Approved target (retail pilot)'
+        required: true
+        type: choice
+        options:
+          - retail
+permissions:
+  contents: read
+concurrency:
+  group: notion-visual-assets
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NOTION_API_TOKEN: ${{ secrets.NOTION_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate files and convert icon
+        run: |
+          set -eu
+          test -s el-samah/retail/cover.png || { echo "::error::Missing approved el-samah/retail/cover.png"; exit 1; }
+          python -m pip install --disable-pip-version-check --quiet cairosvg==2.7.1
+          python -m cairosvg el-samah/retail/icon.svg -o /tmp/retail-icon.png
+      - name: Upload and apply Retail assets
+        shell: bash
+        run: |
+          set -eu
+          test -n "$NOTION_API_TOKEN"
+          base=https://api.notion.com/v1
+          page=e0691578-7559-83e7-a492-81401e7bc0b3
+          req() {
+            curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $NOTION_API_TOKEN" -H "Notion-Version: 2026-03-11" "$@"
+          }
+          req "$base/pages/$page" > /tmp/before.json
+          python -c 'import json; assert json.load(open("/tmp/before.json"))["id"] == "e0691578-7559-83e7-a492-81401e7bc0b3"'
+          upload() {
+            local file="$1" name="$2" id
+            id=$(req -X POST -H 'Content-Type: application/json' -d "$(jq -nc --arg name "$name" '{mode:"single_part",filename:$name,content_type:"image/png"}')" "$base/file_uploads" | jq -er '.id')
+            req -X POST -F "file=@$file;filename=$name;type=image/png" "$base/file_uploads/$id/send" | jq -e '.status == "uploaded"' >/dev/null
+            printf '%s' "$id"
+          }
+          cover=$(upload el-samah/retail/cover.png retail-cover.png)
+          icon=$(upload /tmp/retail-icon.png retail-icon.png)
+          payload=$(jq -nc --arg cover "$cover" --arg icon "$icon" '{cover:{type:"file_upload",file_upload:{id:$cover}},icon:{type:"file_upload",file_upload:{id:$icon}}}')
+          req -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/pages/$page" > /tmp/applied.json
+          req "$base/pages/$page" > /tmp/verified.json
+          python - <<'PY'
+          import json
+          d=json.load(open("/tmp/verified.json"))
+          for key in ("cover","icon"):
+              item=d.get(key) or {}
+              assert item.get("type") in ("file","file_upload"), f"{key} is not a native Notion file"
+              print(f"{key}: native file verified")
+          print("Retail assets applied successfully")
+          PY
