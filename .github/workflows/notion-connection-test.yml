@@ -1,0 +1,27 @@
+name: Notion asset connection test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      NOTION_API_TOKEN: ${{ secrets.NOTION_API_TOKEN }}
+    steps:
+      - name: Verify Retail page access
+        shell: bash
+        run: |
+          set -eu
+          if [ -z "$NOTION_API_TOKEN" ]; then
+            echo "::error::NOTION_API_TOKEN is missing"
+            exit 1
+          fi
+          code=$(curl --silent --show-error --max-time 30 --output /tmp/notion-response.json --write-out '%{http_code}' \
+            -H "Authorization: Bearer $NOTION_API_TOKEN" \
+            -H "Notion-Version: 2026-03-11" \
+            https://api.notion.com/v1/pages/e0691578-7559-83e7-a492-81401e7bc0b3)
+          echo "Notion HTTP status: $code"
+          if [ "$code" != "200" ]; then exit 1; fi
+          python -c 'import json; d=json.load(open("/tmp/notion-response.json")); assert d["id"]=="e0691578-7559-83e7-a492-81401e7bc0b3"; print("Retail page access verified")'
